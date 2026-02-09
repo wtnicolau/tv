@@ -1,0 +1,23 @@
+{
+  "name": "Console Telegram",
+  "version": "1.0",
+  "description": "Console do Telegram",
+  "packageType": "app",
+  "appName": "Console Telegram",
+  "appPath": "index.html",
+  "keys": [
+    "VolumeUp",
+    "VolumeDown",
+    "ChannelUp",
+    "ChannelDown",
+    "ColorF0Red",
+    "ColorF1Green",
+    "ColorF2Yellow",
+    "ColorF3Blue",
+    "MediaPlay",
+    "MediaPause",
+    "Exit",
+    "Back",
+    "Return"
+  ]
+}

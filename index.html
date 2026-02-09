@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Telegram Tizen</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 15px;
+      font-family: monospace;
+      background: #0a0a0a;
+      color: #00ff41;
+      height: 100vh;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      box-sizing: border-box;
+    }
+    h1 {
+      margin: 0 0 10px 0;
+      font-size: 1.4em;
+      color: #00cc33;
+    }
+    #output {
+      flex: 1;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-all;
+      padding: 10px;
+      background: #000;
+      border: 1px solid #003300;
+      border-radius: 4px;
+      margin-bottom: 10px;
+      font-size: 1.1em;
+      line-height: 1.4;
+    }
+    #menu {
+      padding: 10px 0;
+    }
+    .menu-item {
+      padding: 12px 15px;
+      margin: 6px 0;
+      cursor: pointer;
+      transition: all 0.15s;
+      border-radius: 4px;
+      font-size: 1.2em;
+    }
+    .menu-item:hover,
+    .menu-item.selected {
+      background: #003300;
+      border-left: 6px solid #00ff41;
+      transform: translateX(8px);
+    }
+    #qr-container {
+      margin: 20px auto;
+      text-align: center;
+      max-width: 320px;
+    }
+    #status {
+      padding: 10px;
+      background: #111;
+      border-top: 1px solid #003300;
+      font-weight: bold;
+      color: #ffff00;
+      font-size: 1.1em;
+    }
+  </style>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <script src="tizen-adapter.js"></script>
+</head>
+<body>
+
+  <h1>Telegram no Tizen</h1>
+  <div id="output">Inicializando...</div>
+  <div id="menu"></div>
+  <div id="qr-container"></div>
+  <div id="status">Status: Conectando ao Telegram...</div>
+
+  <script type="module">
+    import { Client, StorageLocalStorage } from 'https://esm.sh/jsr/@mtkruto/mtkruto';
+
+    // ────────────────────────────────────────────────
+    // Configurações - ALTERE AQUI
+    // ────────────────────────────────────────────────
+    const API_ID    = 36615944;       // Número inteiro do https://my.telegram.org
+    const API_HASH  = '9ae7b378d5155cb08190349e52d8c2e3';   // String hexadecimal
+
+    // ────────────────────────────────────────────────
+    // Variáveis globais
+    // ────────────────────────────────────────────────
+    const output     = document.getElementById('output');
+    const menuDiv    = document.getElementById('menu');
+    const qrDiv      = document.getElementById('qr-container');
+    const statusDiv  = document.getElementById('status');
+
+    let client          = null;
+    let selectedIndex   = 0;
+    let currentMenu     = 'loading';
+    let pollInterval    = null;
+    let currentChats    = [];
+
+    // ────────────────────────────────────────────────
+    // Funções auxiliares
+    // ────────────────────────────────────────────────
+    function log(...args) {
+      const text = args.map(arg =>
+        typeof arg === 'object' ? JSON.stringify(arg, null, 2) : arg
+      ).join(' ');
+      output.innerHTML += text + '\n';
+      output.scrollTop = output.scrollHeight;
+    }
+
+    function updateStatus(text) {
+      statusDiv.textContent = 'Status: ' + text;
+    }
+
+    function clearQR() {
+      qrDiv.innerHTML = '';
+      if (pollInterval) {
+        clearInterval(pollInterval);
+        pollInterval = null;
+      }
+    }
+
+    function renderMenu(items) {
+      menuDiv.innerHTML = '';
+      items.forEach((item, i) => {
+        const el = document.createElement('div');
+        el.className = 'menu-item';
+        el.textContent = item.label;
+        if (i === selectedIndex) el.classList.add('selected');
+        el.addEventListener('click', () => executeAction(item.action));
+        menuDiv.appendChild(el);
+      });
+      menuDiv.children[selectedIndex]?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+
+    // ────────────────────────────────────────────────
+    // Ações do menu
+    // ────────────────────────────────────────────────
+    async function showProfile() {
+      if (!client?.authorized) return log('→ Não está logado');
+      try {
+        const me = await client.getMe();
+        log('Seu perfil:', me);
+      } catch (err) {
+        log('Erro ao obter perfil:', err.message);
+      }
+    }
+
+    async function listChats() {
+      if (!client?.authorized) return log('→ Não está logado');
+      log('Carregando lista de chats...');
+      try {
+        const dialogs = await client.invoke({
+          _: 'messages.getDialogs',
+          offsetDate: 0,
+          offsetId: 0,
+          offsetPeer: { _: 'inputPeerEmpty' },
+          limit: 15,
+        });
+        currentChats = dialogs.chats || [];
+        log(`Encontrados ${currentChats.length} chats recentes`);
+        renderChatsMenu();
+      } catch (err) {
+        log('Erro ao listar chats:', err.message);
+      }
+    }
+
+    function renderChatsMenu() {
+      currentMenu = 'chats';
+      selectedIndex = 0;
+      const items = currentChats.map(chat => ({
+        label: `${chat.title || chat.username || 'Chat sem nome'} (ID: ${chat.id})`,
+        action: () => showChatPreview(chat.id)
+      }));
+      items.push({ label: '← Voltar ao menu principal', action: renderMainMenu });
+      renderMenu(items);
+    }
+
+    async function showChatPreview(peerId) {
+      log(`Últimas mensagens do chat ID ${peerId}...`);
+      try {
+        const history = await client.invoke({
+          _: 'messages.getHistory',
+          peer: { _: 'inputPeerUser', userId: peerId }, // ajuste se for canal/grupo
+          limit: 8,
+          offsetId: 0,
+          offsetDate: 0,
+          addOffset: 0,
+          maxId: 0,
+          minId: 0
+        });
+        log('Mensagens:');
+        history.messages.forEach(m => {
+          if (m.message) log(`  ${m.fromId?.userId || '?'}: ${m.message.substring(0, 120)}${m.message.length > 120 ? '...' : ''}`);
+        });
+      } catch (err) {
+        log('Erro ao carregar mensagens:', err.message);
+      }
+    }
+
+    async function doLogout() {
+      if (!client?.authorized) return log('→ Não está logado');
+      try {
+        await client.logOut();
+        log('Sessão encerrada com sucesso.');
+        updateStatus('Não logado');
+        clearQR();
+        renderLoginMenu();
+      } catch (err) {
+        log('Erro ao fazer logout:', err.message);
+      }
+    }
+
+    async function startQRLogin() {
+      if (client?.authorized) return log('→ Já está logado');
+      clearQR();
+      log('Gerando QR para login... Abra o Telegram no celular e escaneie.');
+      try {
+        const tokenResult = await client.invoke({
+          _: 'auth.exportLoginToken',
+          api_id: API_ID,
+          api_hash: API_HASH,
+          except_ids: []
+        });
+
+        if (tokenResult._ === 'auth.loginToken') {
+          const bytes = tokenResult.token;
+          let base64 = btoa(String.fromCharCode(...bytes));
+          base64 = base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+          const url = `tg://login?token=${base64}`;
+
+          log('QR gerado! Escaneie agora.');
+          new QRCode(qrDiv, {
+            text: url,
+            width: 320,
+            height: 320,
+            colorDark: "#000000",
+            colorLight: "#ffffff",
+            correctLevel: QRCode.CorrectLevel.H
+          });
+
+          let attempts = 0;
+          pollInterval = setInterval(async () => {
+            attempts++;
+            if (client.authorized) {
+              clearInterval(pollInterval);
+              const me = await client.getMe();
+              log(`Login concluído! Bem-vindo, ${me.firstName || 'usuário'}`);
+              qrDiv.innerHTML = '';
+              updateStatus(`Logado como ${me.firstName || me.username || 'usuário'}`);
+              renderMainMenu();
+            } else if (attempts > 48) { // ~4 minutos
+              clearInterval(pollInterval);
+              log('QR expirado. Selecione "Login via QR" novamente para gerar um novo.');
+              qrDiv.innerHTML = '';
+            }
+          }, 5000);
+        } else {
+          log('Resposta inesperada do servidor:', tokenResult._);
+        }
+      } catch (err) {
+        log('Erro ao gerar QR login:', err.message);
+      }
+    }
+
+    async function startPhoneLogin() {
+      if (client?.authorized) return log('→ Já está logado');
+      log('Login manual iniciado (use prompt)');
+      const phone = prompt('Digite seu número (ex: +5511999999999):')?.trim();
+      if (!phone) return log('Operação cancelada');
+      try {
+        await client.signIn({ phoneNumber: phone });
+        const code = prompt('Digite o código recebido por SMS:')?.trim();
+        if (!code) return log('Operação cancelada');
+        await client.signIn({ code });
+        const me = await client.getMe();
+        log('Login concluído com sucesso!');
+        updateStatus(`Logado como ${me.firstName || me.username || 'usuário'}`);
+        renderMainMenu();
+      } catch (err) {
+        log('Erro no login manual:', err.message);
+      }
+    }
+
+    function renderMainMenu() {
+      currentMenu = 'main';
+      selectedIndex = 0;
+      const items = [
+        { label: 'Ver meu perfil',               action: showProfile     },
+        { label: 'Listar chats recentes',        action: listChats       },
+        { label: 'Sair (Logout)',                action: doLogout        },
+        { label: 'Limpar mensagens da tela',     action: () => { output.innerHTML = ''; log('Tela limpa'); } }
+      ];
+      renderMenu(items);
+    }
+
+    function renderLoginMenu() {
+      currentMenu = 'login';
+      selectedIndex = 0;
+      const items = [
+        { label: 'Login via QR (recomendado para TV)', action: startQRLogin   },
+        { label: 'Login via número + código',          action: startPhoneLogin },
+        { label: 'Sair / Fechar',                      action: () => log('Use o botão Exit do controle para sair') }
+      ];
+      renderMenu(items);
+    }
+
+    function executeAction(action) {
+      if (typeof action === 'function') action();
+    }
+
+    // ────────────────────────────────────────────────
+    // Navegação por controle remoto / teclado
+    // ────────────────────────────────────────────────
+    document.addEventListener('keydown', e => {
+      const items = menuDiv.querySelectorAll('.menu-item');
+      if (items.length === 0) return;
+
+      if (e.keyCode === 38 || e.key === 'ArrowUp') {          // ↑
+        selectedIndex = Math.max(0, selectedIndex - 1);
+      } else if (e.keyCode === 40 || e.key === 'ArrowDown') {  // ↓
+        selectedIndex = Math.min(items.length - 1, selectedIndex + 1);
+      } else if (e.keyCode === 13 || e.keyCode === 461 || e.keyCode === 10009) { // Enter / OK / Return
+        if (items[selectedIndex]) items[selectedIndex].click();
+      }
+
+      Array.from(items).forEach((el, i) => {
+        el.classList.toggle('selected', i === selectedIndex);
+      });
+    });
+
+    // Início
+    (async () => {
+      output.innerHTML = '';
+      log('Iniciando cliente MTKruto...');
+      try {
+        client = new Client({
+          apiId: API_ID,
+          apiHash: API_HASH,
+          storage: new StorageLocalStorage({ prefix: 'tg_menu_tizen_' })
+        });
+
+        client.on('update', update => {
+          if (update._ === 'updateNewMessage' && update.message?.message) {
+            const from = update.message.peerId?.userId || update.message.peerId?.channelId || '?';
+            log(`[Nova] ${from}: ${update.message.message.substring(0, 80)}${update.message.message.length > 80 ? '...' : ''}`);
+          }
+        });
+
+        await client.connect();
+        log('Conexão estabelecida');
+
+        if (await client.authorized) {
+          const me = await client.getMe();
+          updateStatus(`Logado como ${me.firstName || me.username || 'usuário'}`);
+          renderMainMenu();
+        } else {
+          updateStatus('Não autenticado');
+          renderLoginMenu();
+        }
+      } catch (err) {
+        log('Erro crítico na inicialização:', err.message);
+        updateStatus('Erro ao conectar');
+      }
+    })();
+  </script>
+</body>
+</html>
